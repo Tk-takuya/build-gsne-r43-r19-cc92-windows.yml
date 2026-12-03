@@ -1,4 +1,4 @@
-name: GSNE R43 R19 CC92 Windows x64 evaluation build
+name: GSNE R43 R19 WINFIX01 Windows x64 evaluation build
 on:
   workflow_dispatch:
 permissions:
@@ -25,6 +25,42 @@ jobs:
           python -m zipfile -e $zip src
           python -c "import pathlib,hashlib; p=pathlib.Path('src'); r=(p/'SHA256SUMS.txt').read_text().splitlines(); assert len(r)==3385; assert all(hashlib.sha256((p/n).read_bytes()).hexdigest()==h for h,n in (x.split('  ',1) for x in r)); print('Source manifest:',len(r),'verified')" | Tee-Object logs/source-verification.txt
           $actual | Out-File -Append logs/source-verification.txt
+      - name: Apply verified WINFIX01 MSVC header fix
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          from pathlib import Path
+          import hashlib
+          p = Path('src')
+          manifest = p / 'SHA256SUMS.txt'
+          name = 'package/src/fx1b_host_session_candidate.hpp'
+          old = 'f90c4550c7d33d9db6fab8a336704b562c97dfea8c01fa950b708f3c69518c35'
+          new = 'dee6c6cd5a5a30c8518bbe398713f220d2c2720e280aad5c220881160f87eee6'
+          sha = lambda data: hashlib.sha256(data).hexdigest()
+          source = p / name
+          before = source.read_bytes()
+          if sha(before) != old or not before.startswith(b'#pragma once\n'):
+              raise SystemExit('Unexpected pre-patch header')
+          after = before.replace(b'#pragma once\n', b'#pragma once\n#include <string>\n', 1)
+          if sha(after) != new:
+              raise SystemExit('Unexpected post-patch header')
+          rows = manifest.read_text(encoding='utf-8').splitlines()
+          if len(rows) != 3385 or rows.count(old + '  ' + name) != 1:
+              raise SystemExit('Unexpected source manifest')
+          source.write_bytes(after)
+          rows = [new + '  ' + name if x == old + '  ' + name else x for x in rows]
+          manifest.write_bytes(('\n'.join(rows) + '\n').encode('utf-8'))
+          for row in rows:
+              expected, file = row.split('  ', 1)
+              if sha((p / file).read_bytes()) != expected:
+                  raise SystemExit('Patched manifest mismatch: ' + file)
+          print('WINFIX01: added explicit <string> include to ' + name)
+          print('Before SHA256: ' + old)
+          print('After SHA256:  ' + new)
+          print('Post-patch manifest: ' + str(len(rows)) + ' verified')
+          '@ | Set-Content -Encoding utf8 logs/winfix01.py
+          python logs/winfix01.py 2>&1 | Tee-Object logs/winfix01-verification.txt
       - name: Acquire pinned dependency sources and install libraries
         run: |
           $ErrorActionPreference = 'Stop'
@@ -112,14 +148,15 @@ jobs:
           }
           Copy-Item src/SHA256SUMS.txt dist/SOURCE_SHA256SUMS.txt
           Copy-Item src/BUILD_README_JA.md dist/README_JA.md
+          Add-Content -Encoding utf8 dist/README_JA.md "`nWINFIX01: original R19 ZIP verified; explicit <string> header patch applied; see logs/winfix01-verification.txt. Workflow and artifacts use WINFIX01 names."
           Copy-Item src/R19_evidence dist/ -Recurse
-          'R43 R19 CC92 evaluation; R12 product candidate / R13 Linux regression. Six title packages; no game ROM. Windows validator is not a DAW/audio acceptance test. Back up old plugin and projects; do not install both same-FUID builds. Use the R19 ALL92 MIDI separately. PERF06E research optimizations are not integrated.' | Out-File dist/README.txt -Encoding utf8
+          'R43 R19 WINFIX01 evaluation; R12 product candidate / R13 Linux regression; explicit <string> include only. See logs/winfix01-verification.txt. Six title packages; no game ROM. Windows validator is not a DAW/audio acceptance test. Back up old plugin and projects; do not install both same-FUID builds. Use the R19 ALL92 MIDI separately. PERF06E research optimizations are not integrated.' | Out-File dist/README.txt -Encoding utf8
           $root = (Resolve-Path dist).Path
           Get-ChildItem dist -Recurse -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), ([IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')) } | Out-File dist/SHA256SUMS.txt -Encoding utf8
       - name: Upload Windows evaluation build
         uses: actions/upload-artifact@v4
         with:
-          name: GSNE-R43-R19-CC92-windows-x64-evaluation
+          name: GSNE-R43-R19-WINFIX01-windows-x64-evaluation
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -127,7 +164,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: GSNE-R43-R19-CC92-windows-build-logs
+          name: GSNE-R43-R19-WINFIX01-windows-build-logs
           path: logs/
           if-no-files-found: warn
           retention-days: 14
